@@ -41,6 +41,12 @@ func strict(t *testing.T) {
 	t.Cleanup(func() { StrictWriteGuards = prev })
 }
 
+func TestWriteGuards_StrictByDefault(t *testing.T) {
+	if !StrictWriteGuards {
+		t.Fatal("v0.8.0 refuses unguarded plugin write routes by default")
+	}
+}
+
 func TestWriteGuards_UnguardedRouteFailsWhenStrict(t *testing.T) {
 	strict(t)
 	p := &routesPlugin{mockPlugin: mockPlugin{name: "leaky"}, setup: func(r fiber.Router) {
@@ -61,14 +67,17 @@ func TestWriteGuards_UnguardedRouteFailsWhenStrict(t *testing.T) {
 	}
 }
 
-func TestWriteGuards_UnguardedRouteOnlyWarnsByDefault(t *testing.T) {
+func TestWriteGuards_UnguardedRouteOnlyWarnsWhenOptedOut(t *testing.T) {
+	prev := StrictWriteGuards
+	StrictWriteGuards = false
+	t.Cleanup(func() { StrictWriteGuards = prev })
 	p := &routesPlugin{mockPlugin: mockPlugin{name: "leaky"}, setup: func(r fiber.Router) {
 		r.Delete("/things/:id", ok)
 	}}
 	app := fiber.New()
 
 	if err := SetupPluginEndpoints(registryWith(p), app, app); err != nil {
-		t.Fatalf("the release candidate warns, it does not fail: %v", err)
+		t.Fatalf("with StrictWriteGuards off it warns, it does not fail: %v", err)
 	}
 }
 

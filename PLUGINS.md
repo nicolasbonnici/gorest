@@ -151,8 +151,9 @@ POST, PUT, PATCH or DELETE route is accepted when its chain, or a `Use`
 middleware on one of its parent paths, contains `rbac.RequireAuthenticated`,
 `rbac.RequireRole`, `rbac.RequireAnyRole` or a handler wrapped in
 `rbac.Guard`, or when the manifest declares it `Public`. Any other write route
-is a warning in the v0.8 release candidates and a boot failure from v0.8.0
-(`pluginloader.StrictWriteGuards`).
+fails the boot. A host that must still run a non-compliant plugin can set
+`pluginloader.StrictWriteGuards = false` before `gorest.Start`, which turns the
+failure back into a warning.
 
 ### 5. Middleware (optional)
 

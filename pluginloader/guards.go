@@ -11,10 +11,10 @@ import (
 	"github.com/nicolasbonnici/gorest/rbac"
 )
 
-// StrictWriteGuards turns an unguarded plugin write route from a warning into
-// a boot failure. It stays off for the v0.8 release candidates so plugin
-// authors see the warnings first, and is switched on for v0.8.0.
-var StrictWriteGuards = false
+// StrictWriteGuards makes an unguarded plugin write route a boot failure. The
+// v0.8 release candidates only warned; a host that still has to boot a
+// non-compliant plugin can set it to false, and gets the warnings back.
+var StrictWriteGuards = true
 
 var writeMethods = map[string]bool{
 	fiber.MethodPost:   true,
@@ -82,7 +82,7 @@ func checkWriteGuards(p plugin.Plugin, app *fiber.App, router fiber.Router, befo
 			p.Name(), strings.Join(unguarded, ", "))
 	}
 	for _, id := range unguarded {
-		logger.Log.Warn("Plugin write route has no RBAC guard; this fails at boot from v0.8.0",
+		logger.Log.Warn("Plugin write route has no RBAC guard; StrictWriteGuards is off, so it is allowed",
 			"plugin", p.Name(), "route", id,
 			"fix", "mount it behind rbac.WriteChain, or declare it Public in the plugin manifest")
 	}
