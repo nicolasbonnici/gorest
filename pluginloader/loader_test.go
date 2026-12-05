@@ -297,7 +297,7 @@ func TestSetupPluginEndpoints_NoPlugins(t *testing.T) {
 	registry := plugin.NewPluginRegistry()
 	app := fiber.New()
 
-	err := SetupPluginEndpoints(registry, app)
+	err := SetupPluginEndpoints(registry, app, app)
 	if err != nil {
 		t.Errorf("Should not error with no plugins, got: %v", err)
 	}
@@ -317,7 +317,7 @@ func TestSetupPluginEndpoints_NoEndpointSetupInterface(t *testing.T) {
 	registry, _ := LoadPlugins(configs, "1.0.0")
 	app := fiber.New()
 
-	err := SetupPluginEndpoints(registry, app)
+	err := SetupPluginEndpoints(registry, app, app)
 	if err != nil {
 		t.Errorf("Should not error when plugins don't implement EndpointSetup, got: %v", err)
 	}
@@ -538,7 +538,7 @@ func TestSetupPluginEndpoints_WithEndpointSetup(t *testing.T) {
 	}
 
 	app := fiber.New()
-	err = SetupPluginEndpoints(registry, app)
+	err = SetupPluginEndpoints(registry, app, app)
 	if err != nil {
 		t.Errorf("SetupPluginEndpoints() should not error, got: %v", err)
 	}
@@ -571,7 +571,7 @@ func TestSetupPluginEndpoints_Error(t *testing.T) {
 	}
 
 	app := fiber.New()
-	err = SetupPluginEndpoints(registry, app)
+	err = SetupPluginEndpoints(registry, app, app)
 	if err == nil {
 		t.Fatal("Expected error from SetupPluginEndpoints")
 	}

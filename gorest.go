@@ -202,7 +202,7 @@ func Start(cfg Config) {
 		logger.Log.Info("API versioning disabled", "routes_at_root", true)
 	}
 
-	if err := pluginloader.SetupPluginEndpoints(pluginRegistry, router); err != nil {
+	if err := pluginloader.SetupPluginEndpoints(pluginRegistry, app, router); err != nil {
 		logger.Log.Error("Failed to setup plugin endpoints", "error", err)
 		os.Exit(1)
 	}
@@ -251,6 +251,12 @@ func Start(cfg Config) {
 
 	if err := app.ShutdownWithContext(ctx); err != nil {
 		logger.Log.Warn("Server forced to shutdown", "error", err)
+	}
+
+	// After the server stops accepting requests and before the database
+	// closes, so a plugin can still flush buffered writes.
+	if err := pluginRegistry.Close(ctx); err != nil {
+		logger.Log.Warn("Plugin shutdown failed", "error", err)
 	}
 
 	db.Close()

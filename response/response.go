@@ -1,6 +1,7 @@
 package response
 
 import (
+	"net/http"
 	"strings"
 
 	"github.com/gofiber/fiber/v3"
@@ -59,7 +60,7 @@ func SendFormatted(c fiber.Ctx, statusCode int, data interface{}) error {
 	}
 
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": "Failed to serialize response"})
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to serialize response"})
 	}
 
 	setPoweredBy(c)
@@ -105,7 +106,18 @@ func DetermineFormat(c fiber.Ctx) string {
 	return "jsonld"
 }
 
+// SendError writes the one error envelope every GoREST handler and plugin
+// uses: {"error": message}. A 5xx always carries the fixed status text for its
+// code, whatever message the caller passed. A server error is by definition
+// one the client cannot act on, and its message is where driver and runtime
+// text has leaked from before, so the caller's text goes to the logs instead.
 func SendError(c fiber.Ctx, statusCode int, message string) error {
+	if statusCode >= fiber.StatusInternalServerError {
+		message = http.StatusText(statusCode)
+		if message == "" {
+			message = http.StatusText(http.StatusInternalServerError)
+		}
+	}
 	setPoweredBy(c)
 	return c.Status(statusCode).JSON(fiber.Map{
 		"error": message,

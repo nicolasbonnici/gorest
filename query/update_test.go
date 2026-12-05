@@ -497,3 +497,22 @@ func TestUpdateBuilder_EdgeCases(t *testing.T) {
 		}
 	})
 }
+
+func TestUpdateBuilder_Increment(t *testing.T) {
+	got, args, err := New(&postgres.PostgresDialect{}).
+		Update("ai_cache").
+		Increment("hit_count", 1).
+		Set("updated_at", "now").
+		Where(Eq("cache_key", "k")).
+		Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `UPDATE "ai_cache" SET "hit_count" = "hit_count" + $1, "updated_at" = $2 WHERE "cache_key" = $3`
+	if got != want {
+		t.Errorf("got  %s\nwant %s", got, want)
+	}
+	if len(args) != 3 || args[0] != 1 {
+		t.Errorf("args = %v", args)
+	}
+}

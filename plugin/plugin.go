@@ -1,6 +1,8 @@
 package plugin
 
 import (
+	"context"
+
 	"github.com/gofiber/fiber/v3"
 )
 
@@ -9,16 +11,31 @@ const (
 	ConfigKeyVersion      = "__version"
 )
 
+// Plugin is the whole required contract. Everything else a plugin can do is an
+// optional interface the loader discovers with a type assertion, so a plugin
+// that has no middleware, routes or shutdown work implements none of it.
 type Plugin interface {
 	Name() string
 
 	Initialize(config map[string]any) error
+}
 
+// Middleware is implemented by plugins that contribute a global handler. It
+// used to be part of Plugin, and 14 of 15 implementations returned a no-op.
+type Middleware interface {
 	Handler() fiber.Handler
 }
 
 type EndpointSetup interface {
 	SetupEndpoints(router fiber.Router) error
+}
+
+// Closer is implemented by plugins that hold resources past a request: a
+// buffer to flush, a ticker to stop, a connection to release. The loader calls
+// Close in reverse initialization order, so a plugin can still use its
+// dependencies while it shuts down.
+type Closer interface {
+	Close(ctx context.Context) error
 }
 
 type Command interface {
@@ -72,6 +89,9 @@ type MigrationProvider interface {
 //   - Dependencies are initialized before dependent plugins
 //   - Circular dependencies are detected and rejected
 //   - Dependencies are injected via Initialize() config under ConfigKeyDependencies
+//
+// A plugin that implements ManifestProvider declares its dependencies there
+// instead; the loader reads both.
 type PluginDependencies interface {
 	Dependencies() []string
 }

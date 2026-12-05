@@ -1,6 +1,9 @@
 package plugin
 
 import (
+	"context"
+	"errors"
+	"strings"
 	"testing"
 
 	"github.com/gofiber/fiber/v3"
@@ -274,5 +277,51 @@ func TestPluginHandler_NilHandler(t *testing.T) {
 
 	if handler != nil {
 		t.Error("expected nil handler")
+	}
+}
+
+type closingPlugin struct {
+	name   string
+	closed *[]string
+	err    error
+}
+
+func (p *closingPlugin) Name() string                    { return p.name }
+func (p *closingPlugin) Initialize(map[string]any) error { return nil }
+func (p *closingPlugin) Close(context.Context) error {
+	*p.closed = append(*p.closed, p.name)
+	return p.err
+}
+
+func TestPluginRegistry_CloseRunsInReverseOrderAndContinuesPastErrors(t *testing.T) {
+	var closed []string
+	r := NewPluginRegistry()
+	r.Register(&closingPlugin{name: "base", closed: &closed})
+	r.Register(&closingPlugin{name: "middle", closed: &closed, err: errors.New("flush failed")})
+	r.Register(&closingPlugin{name: "top", closed: &closed})
+
+	err := r.Close(context.Background())
+
+	if got := strings.Join(closed, ","); got != "top,middle,base" {
+		t.Errorf("close order = %s, want top,middle,base", got)
+	}
+	if err == nil || !strings.Contains(err.Error(), "middle") {
+		t.Errorf("the failure must be reported, got %v", err)
+	}
+}
+
+func TestPluginRegistry_OrderedKeepsFirstRegistrationPosition(t *testing.T) {
+	var closed []string
+	r := NewPluginRegistry()
+	r.Register(&closingPlugin{name: "a", closed: &closed})
+	r.Register(&closingPlugin{name: "b", closed: &closed})
+	r.Register(&closingPlugin{name: "a", closed: &closed})
+
+	var names []string
+	for _, p := range r.Ordered() {
+		names = append(names, p.Name())
+	}
+	if strings.Join(names, ",") != "a,b" {
+		t.Errorf("Ordered() = %v", names)
 	}
 }
