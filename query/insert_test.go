@@ -423,3 +423,48 @@ func TestInsertBuilder_EdgeCases(t *testing.T) {
 		}
 	})
 }
+
+func TestInsertBuilder_OnConflictUpdate(t *testing.T) {
+	build := func(b *Builder) (string, []any, error) {
+		return b.Insert("translations").
+			Columns("id", "translatable_id", "locale", "content").
+			Values("1", "p1", "fr", "bonjour").
+			OnConflictUpdate([]string{"translatable_id", "locale"}, "content").
+			Build()
+	}
+	tests := map[string]struct {
+		b    *Builder
+		want string
+	}{
+		"postgres": {New(&postgres.PostgresDialect{}),
+			`INSERT INTO "translations" ("id", "translatable_id", "locale", "content") VALUES ($1, $2, $3, $4) ON CONFLICT ("translatable_id", "locale") DO UPDATE SET "content" = EXCLUDED."content"`},
+		"sqlite": {New(&sqlite.SQLiteDialect{}),
+			`INSERT INTO "translations" ("id", "translatable_id", "locale", "content") VALUES (?, ?, ?, ?) ON CONFLICT ("translatable_id", "locale") DO UPDATE SET "content" = EXCLUDED."content"`},
+		"mysql": {New(&mysql.MySQLDialect{}),
+			"INSERT INTO `translations` (`id`, `translatable_id`, `locale`, `content`) VALUES (?, ?, ?, ?) ON DUPLICATE KEY UPDATE `content` = VALUES(`content`)"},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			got, args, err := build(tt.b)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != tt.want {
+				t.Errorf("got  %s\nwant %s", got, tt.want)
+			}
+			if len(args) != 4 {
+				t.Errorf("args = %v", args)
+			}
+		})
+	}
+}
+
+func TestInsertBuilder_OnConflictUpdateValidates(t *testing.T) {
+	b := New(&postgres.PostgresDialect{})
+	if _, _, err := b.Insert("t").Columns("a").Values(1).OnConflictUpdate([]string{"a"}).Build(); err == nil {
+		t.Error("an upsert with nothing to update must fail")
+	}
+	if _, _, err := b.Insert("t").Columns("a").Values(1).OnConflictUpdate([]string{"a"}, "b; DROP TABLE t").Build(); err == nil {
+		t.Error("update columns must be validated identifiers")
+	}
+}

@@ -52,84 +52,130 @@ Soon there will be a repository avaailable
 
 ## Plugin Interfaces
 
-### 1. Middleware Plugin (Core)
+### 1. Plugin (required)
 
-All plugins must implement this base interface:
+The required contract is two methods. Everything else is an optional interface
+the loader discovers with a type assertion.
 
 ```go
 type Plugin interface {
     Name() string
-    Initialize(config map[string]interface{}) error
+    Initialize(config map[string]any) error
+}
+```
+
+Assert every interface a plugin means to implement, so a signature drift fails
+the build instead of silently dropping the plugin's routes:
+
+```go
+var (
+    _ plugin.Plugin           = (*MyPlugin)(nil)
+    _ plugin.EndpointSetup    = (*MyPlugin)(nil)
+    _ plugin.ManifestProvider = (*MyPlugin)(nil)
+)
+```
+
+### 2. Typed configuration
+
+`plugin.DecodeConfig[T]` turns the config map into a typed, validated struct
+plus the host environment. `T` must implement `Validate() error`; it may
+implement `SetDefaults()`, which runs before decoding so keys the host leaves
+out keep their default. A value of the wrong type is an error naming the key.
+
+```go
+type Config struct {
+    MaxDepth           int `json:"max_depth"`
+    PaginationLimit    int `json:"pagination_limit"`
+    MaxPaginationLimit int `json:"max_pagination_limit"`
+}
+
+func (c *Config) SetDefaults()    { c.MaxDepth = 5 }
+func (c *Config) Validate() error { /* ... */ return nil }
+
+func (p *MyPlugin) Initialize(raw map[string]any) error {
+    cfg, env, err := plugin.DecodeConfig[Config](raw)
+    if err != nil {
+        return err
+    }
+    p.config, p.db = cfg, env.DB // env also carries AppConfig, Deps, Version
+    return nil
+}
+```
+
+### 3. Manifest (optional, required once the registry ships)
+
+```go
+func (p *MyPlugin) Manifest() plugin.Manifest {
+    return plugin.Manifest{
+        Version:      "0.8.0",
+        GoREST:       ">=0.8.0 <0.9.0",
+        Dependencies: []string{"translatable"},
+        WriteRoutes: []plugin.Route{
+            {Method: "POST", Path: "/things"},
+            {Method: "POST", Path: "/hooks/stripe", Public: true},
+        },
+    }
+}
+```
+
+The loader refuses a plugin whose `GoREST` range excludes the running core
+(development builds are always accepted) or whose dependencies are not
+enabled. Manifest dependencies are merged with `PluginDependencies`.
+
+### 4. Endpoints and the write-route check
+
+```go
+type EndpointSetup interface {
+    SetupEndpoints(router fiber.Router) error
+}
+```
+
+Mount mutating routes behind the core chains:
+
+```go
+func (p *MyPlugin) SetupEndpoints(r fiber.Router) error {
+    chains := rbac.ChainConfig{
+        AuthMiddleware: p.config.AuthMiddleware,
+        RoleHierarchy:  p.config.RoleHierarchy,
+        SuperuserRole:  p.config.SuperuserRole,
+        WriteRoles:     p.config.WriteRoles,
+    }
+    router.Mount(r.Get, "/things", rbac.ReadChain(chains), p.list)
+    router.Mount(r.Post, "/things", rbac.WriteChain(p.db, chains), p.create)
+    return nil
+}
+```
+
+After each plugin's `SetupEndpoints`, the loader walks the routes it added. A
+POST, PUT, PATCH or DELETE route is accepted when its chain, or a `Use`
+middleware on one of its parent paths, contains `rbac.RequireAuthenticated`,
+`rbac.RequireRole`, `rbac.RequireAnyRole` or a handler wrapped in
+`rbac.Guard`, or when the manifest declares it `Public`. Any other write route
+is a warning in the v0.8 release candidates and a boot failure from v0.8.0
+(`pluginloader.StrictWriteGuards`).
+
+### 5. Middleware (optional)
+
+```go
+type Middleware interface {
     Handler() fiber.Handler
 }
 ```
 
-**Example:**
+Only plugins with a real global handler implement it.
+
+### 6. Shutdown (optional)
 
 ```go
-package myplugin
-
-import (
-    "github.com/gofiber/fiber/v2"
-    "github.com/nicolasbonnici/gorest/plugin"
-)
-
-type MyPlugin struct {
-    config string
-}
-
-func NewPlugin() plugin.Plugin {
-    return &MyPlugin{}
-}
-
-func (p *MyPlugin) Name() string {
-    return "myplugin"
-}
-
-func (p *MyPlugin) Initialize(cfg map[string]interface{}) error {
-    if val, ok := cfg["my_config"].(string); ok {
-        p.config = val
-    }
-    return nil
-}
-
-func (p *MyPlugin) Handler() fiber.Handler {
-    return func(c *fiber.Ctx) error {
-        // Your middleware logic here
-        c.Set("X-My-Header", p.config)
-        return c.Next()
-    }
+type Closer interface {
+    Close(ctx context.Context) error
 }
 ```
 
-### 2. Endpoint Setup Plugin (Optional)
-
-Implement this interface to create custom HTTP endpoints:
-
-```go
-type EndpointSetup interface {
-    SetupEndpoints(app *fiber.App) error
-}
-```
-
-**Example:**
-
-```go
-func (p *MyPlugin) SetupEndpoints(app *fiber.App) error {
-    app.Get("/custom", func(c *fiber.Ctx) error {
-        return c.JSON(fiber.Map{"message": "Hello from custom endpoint!"})
-    })
-
-    app.Post("/webhook", func(c *fiber.Ctx) error {
-        // Handle webhook
-        return c.SendStatus(200)
-    })
-
-    return nil
-}
-```
-
-### 3. Command Provider Plugin (Optional)
+`gorest.Start` calls `Close` after the server stops accepting requests and
+before the database closes, in reverse initialization order, so a plugin can
+flush buffers through its dependencies.
+### 7. Command Provider Plugin (Optional)
 
 Implement this interface to add CLI commands:
 
@@ -231,31 +277,21 @@ DATABASE_URL=postgres://user:pass@localhost:5432/db
 
 ### Shared Configuration
 
-All plugins automatically receive shared configuration:
+The loader fills these keys when the plugin's own config block does not set
+them; a value the plugin sets wins. Read them through the `plugin.ConfigKey*`
+constants, or let `DecodeConfig` map them onto `json` tags.
 
-```go
-func (p *MyPlugin) Initialize(cfg map[string]interface{}) error {
-    // Plugin-specific config
-    if secret, ok := cfg["my_secret"].(string); ok {
-        p.secret = secret
-    }
+| Key | Constant | Source |
+|-----|----------|--------|
+| `database` | `ConfigKeyDatabase` | host database (always the host's) |
+| `config` | `ConfigKeyAppConfig` | host `*config.Config` (always the host's) |
+| `pagination_limit` | `ConfigKeyPaginationLimit` | `pagination.default_limit` |
+| `max_pagination_limit` | `ConfigKeyMaxPaginationLimit` | `pagination.max_limit` |
+| `pagination_count` | `ConfigKeyPaginationCount` | `pagination.count` |
+| `server_scheme`, `server_host`, `server_port` | `ConfigKeyServer*` | `server.*` |
 
-    // Shared resources (injected automatically)
-    if db, ok := cfg["database"].(database.Database); ok {
-        p.db = db
-    }
-
-    if appConfig, ok := cfg["config"].(*config.Config); ok {
-        p.appConfig = appConfig
-    }
-
-    if limit, ok := cfg["pagination_limit"].(int); ok {
-        p.paginationLimit = limit
-    }
-
-    return nil
-}
-```
+`pagination_max_limit` is still filled for one release for plugins outside
+this repository; it is deprecated.
 
 ## Registration
 

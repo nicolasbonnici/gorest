@@ -13,6 +13,7 @@ type UpdateBuilder struct {
 	table      string
 	sets       map[string]any
 	setOrder   []string
+	increments map[string]bool
 	conditions []Condition
 	returning  []string
 	err        error
@@ -28,6 +29,17 @@ func (u *UpdateBuilder) Set(column string, value any) *UpdateBuilder {
 		u.setOrder = append(u.setOrder, column)
 	}
 	u.sets[column] = value
+	return u
+}
+
+// Increment sets column to its current value plus delta, so concurrent
+// updates add up instead of overwriting each other.
+func (u *UpdateBuilder) Increment(column string, delta any) *UpdateBuilder {
+	u.Set(column, delta)
+	if u.increments == nil {
+		u.increments = make(map[string]bool)
+	}
+	u.increments[column] = true
 	return u
 }
 
@@ -91,9 +103,12 @@ func (u *UpdateBuilder) Build() (query string, args []any, err error) {
 	var setClauses []string
 	for _, col := range u.setOrder {
 		val := u.sets[col]
-		setClauses = append(setClauses, fmt.Sprintf("%s = %s",
-			u.dialect.QuoteIdentifier(col),
-			u.dialect.Placeholder(paramIdx)))
+		quoted := u.dialect.QuoteIdentifier(col)
+		if u.increments[col] {
+			setClauses = append(setClauses, fmt.Sprintf("%s = %s + %s", quoted, quoted, u.dialect.Placeholder(paramIdx)))
+		} else {
+			setClauses = append(setClauses, fmt.Sprintf("%s = %s", quoted, u.dialect.Placeholder(paramIdx)))
+		}
 		allArgs = append(allArgs, val)
 		paramIdx++
 	}

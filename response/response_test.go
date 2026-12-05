@@ -2,6 +2,7 @@ package response
 
 import (
 	"encoding/json"
+	"io"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -360,5 +361,35 @@ func TestSendFormattedWithArray(t *testing.T) {
 
 	if len(result) != 2 {
 		t.Errorf("Expected 2 items, got %d", len(result))
+	}
+}
+
+func TestSendError_ServerErrorsUseFixedMessage(t *testing.T) {
+	cases := map[int]string{
+		fiber.StatusBadRequest:          "name is required",
+		fiber.StatusInternalServerError: "Internal Server Error",
+		fiber.StatusServiceUnavailable:  "Service Unavailable",
+		599:                             "Internal Server Error",
+	}
+	for status, want := range cases {
+		app := fiber.New()
+		app.Get("/", func(c fiber.Ctx) error {
+			msg := "name is required"
+			if status >= 500 {
+				msg = `pq: relation "users" does not exist (SQLSTATE 42P01)`
+			}
+			return SendError(c, status, msg)
+		})
+		resp, err := app.Test(httptest.NewRequest("GET", "/", nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode != status {
+			t.Errorf("status = %d, want %d", resp.StatusCode, status)
+		}
+		if got := string(body); got != `{"error":"`+want+`"}` {
+			t.Errorf("status %d: body = %s, want message %q", status, got, want)
+		}
 	}
 }

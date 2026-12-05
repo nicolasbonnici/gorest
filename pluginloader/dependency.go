@@ -2,6 +2,7 @@ package pluginloader
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/nicolasbonnici/gorest/config"
 	"github.com/nicolasbonnici/gorest/plugin"
@@ -33,10 +34,17 @@ func collectPluginDependencies(configs []config.PluginConfig) ([]pluginInfo, err
 		var deps []string
 
 		if depPlugin, ok := tempPlugin.(plugin.PluginDependencies); ok {
-			deps = depPlugin.Dependencies()
-			if deps == nil {
-				deps = []string{}
+			deps = append(deps, depPlugin.Dependencies()...)
+		}
+		if mp, ok := tempPlugin.(plugin.ManifestProvider); ok {
+			for _, d := range mp.Manifest().Dependencies {
+				if !slices.Contains(deps, d) {
+					deps = append(deps, d)
+				}
 			}
+		}
+		if deps == nil {
+			deps = []string{}
 		}
 
 		pluginInfos = append(pluginInfos, pluginInfo{

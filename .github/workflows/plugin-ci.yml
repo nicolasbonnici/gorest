@@ -1,0 +1,126 @@
+name: Plugin CI
+
+# Reusable pipeline for every gorest-* plugin. A plugin's ci.yml and
+# security.yml call it instead of carrying their own copy, so a fix to the
+# toolchain, the scanners or their pinned versions lands in all plugins at once.
+#
+# Called from a job named CI, the checks report as "CI / Quality Checks",
+# "CI / Test", "CI / Security" and "CI / Benchmark". Branch protection must
+# list those contexts.
+
+on:
+  workflow_call:
+    inputs:
+      lint:
+        description: Run golangci-lint (Quality Checks).
+        type: boolean
+        default: true
+      test:
+        description: Run the test suite with the race detector (Test).
+        type: boolean
+        default: true
+      security:
+        description: Run gosec, govulncheck and gitleaks (Security).
+        type: boolean
+        default: true
+      benchmark:
+        description: Run every Go benchmark once, as a smoke test (Benchmark).
+        type: boolean
+        default: false
+      build:
+        description: Verify the module builds (Build). Never a required check.
+        type: boolean
+        default: false
+
+env:
+  # renovate: datasource=github-releases depName=golangci/golangci-lint
+  GOLANGCI_LINT_VERSION: 'v2.15.0'
+  # renovate: datasource=go depName=golang.org/x/vuln
+  GOVULNCHECK_VERSION: 'v1.9.0'
+  # renovate: datasource=github-releases depName=gitleaks/gitleaks
+  GITLEAKS_VERSION: 'v8.30.1'
+
+jobs:
+  quality:
+    name: Quality Checks
+    if: inputs.lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Run golangci-lint
+        uses: golangci/golangci-lint-action@v9
+        with:
+          version: ${{ env.GOLANGCI_LINT_VERSION }}
+
+  test:
+    name: Test
+    if: inputs.test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      # Not `make coverage`: plugin Makefiles pair it with `make clean`, which
+      # wipes the caches setup-go saves and forces a cold build next run.
+      - name: Run tests with the race detector
+        run: go test -race -coverprofile=coverage.out -covermode=atomic ./...
+      - name: Display coverage
+        run: go tool cover -func=coverage.out
+
+  security:
+    name: Security
+    if: inputs.security
+    runs-on: ubuntu-latest
+    steps:
+      # Secret scanning reads history, not just the working tree, so a shallow
+      # clone would miss a credential added and then removed.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Static analysis (gosec)
+        uses: golangci/golangci-lint-action@v9
+        with:
+          version: ${{ env.GOLANGCI_LINT_VERSION }}
+          args: --enable-only=gosec ./...
+      - name: Known vulnerabilities (govulncheck)
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@${{ env.GOVULNCHECK_VERSION }}
+          govulncheck ./...
+      - name: Secret scan (gitleaks)
+        run: |
+          go install github.com/zricethezav/gitleaks/v8@${{ env.GITLEAKS_VERSION }}
+          gitleaks dir . --no-banner --redact
+
+  benchmark:
+    name: Benchmark
+    if: inputs.benchmark
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      # One iteration each: this catches a benchmark that no longer compiles or
+      # panics. Timing on shared runners is too noisy to gate on; the core
+      # repository's benchmark job owns performance gates.
+      - name: Run benchmarks once
+        run: go test -run='^$' -bench=. -benchtime=1x ./...
+
+  build:
+    name: Build
+    if: inputs.build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Build verification
+        run: go build ./...

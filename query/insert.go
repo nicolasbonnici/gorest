@@ -16,6 +16,7 @@ type InsertBuilder struct {
 	returning       []string
 	conflictColumns []string
 	conflictAction  string
+	updateColumns   []string
 	err             error
 }
 
@@ -26,6 +27,18 @@ type InsertBuilder struct {
 func (i *InsertBuilder) OnConflictDoNothing(columns ...string) *InsertBuilder {
 	i.conflictColumns = columns
 	i.conflictAction = "DO NOTHING"
+	return i
+}
+
+// OnConflictUpdate turns the insert into an upsert: a row that violates the
+// unique constraint on conflictColumns updates updateColumns to the values it
+// tried to insert. PostgreSQL and SQLite emit ON CONFLICT (...) DO UPDATE SET
+// col = EXCLUDED.col; MySQL emits ON DUPLICATE KEY UPDATE col = VALUES(col),
+// which applies to whichever unique key the row collides with.
+func (i *InsertBuilder) OnConflictUpdate(conflictColumns []string, updateColumns ...string) *InsertBuilder {
+	i.conflictColumns = conflictColumns
+	i.conflictAction = "DO UPDATE"
+	i.updateColumns = updateColumns
 	return i
 }
 
@@ -94,6 +107,14 @@ func (i *InsertBuilder) Build() (query string, args []any, err error) {
 		}
 	}
 
+	if i.conflictAction == "DO UPDATE" {
+		clause, err := i.upsertClause()
+		if err != nil {
+			return "", nil, err
+		}
+		conflictClause = clause
+	}
+
 	parts = append(parts, insertKeyword, i.dialect.QuoteIdentifier(i.table))
 
 	// Validate column names
@@ -131,4 +152,33 @@ func (i *InsertBuilder) Build() (query string, args []any, err error) {
 	}
 
 	return strings.Join(parts, " "), allArgs, nil
+}
+
+func (i *InsertBuilder) upsertClause() (string, error) {
+	if len(i.conflictColumns) == 0 || len(i.updateColumns) == 0 {
+		return "", fmt.Errorf("OnConflictUpdate needs conflict columns and update columns")
+	}
+	for _, col := range append(append([]string{}, i.conflictColumns...), i.updateColumns...) {
+		if err := ValidateIdentifier(col); err != nil {
+			return "", fmt.Errorf("ON CONFLICT column validation: %w", err)
+		}
+	}
+
+	// A dialect that has no ON CONFLICT clause for DO NOTHING is MySQL, the
+	// one engine that upserts with ON DUPLICATE KEY UPDATE instead.
+	mysqlStyle := i.dialect.OnConflictClause(i.conflictColumns, "DO NOTHING") == ""
+
+	sets := make([]string, len(i.updateColumns))
+	for idx, col := range i.updateColumns {
+		q := i.dialect.QuoteIdentifier(col)
+		if mysqlStyle {
+			sets[idx] = fmt.Sprintf("%s = VALUES(%s)", q, q)
+		} else {
+			sets[idx] = fmt.Sprintf("%s = EXCLUDED.%s", q, q)
+		}
+	}
+	if mysqlStyle {
+		return "ON DUPLICATE KEY UPDATE " + strings.Join(sets, ", "), nil
+	}
+	return i.dialect.OnConflictClause(i.conflictColumns, "DO UPDATE SET "+strings.Join(sets, ", ")), nil
 }

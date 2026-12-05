@@ -66,6 +66,8 @@ func RoleLoader(db database.Database, hierarchy map[string][]string) fiber.Handl
 }
 
 // RequireAuthenticated rejects anonymous requests.
+//
+//go:noinline // IsGuard identifies the returned closure by its code pointer; an inlined copy would get a new one.
 func RequireAuthenticated() fiber.Handler {
 	return func(c fiber.Ctx) error {
 		if uid, ok := c.Locals("user_id").(string); !ok || uid == "" {
@@ -82,6 +84,8 @@ func RequireRole(hierarchy map[string][]string, superuserRole, requiredRole stri
 }
 
 // RequireAnyRole admits the superuser role or any one of the named roles.
+//
+//go:noinline // IsGuard identifies the returned closure by its code pointer; an inlined copy would get a new one.
 func RequireAnyRole(hierarchy map[string][]string, superuserRole string, requiredRoles ...string) fiber.Handler {
 	return func(c fiber.Ctx) error {
 		roles, ok := GetRoles(c.Context())

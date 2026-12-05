@@ -42,8 +42,15 @@ func LoadPlugins(configs []config.PluginConfig, version string) (*plugin.PluginR
 		return nil, err
 	}
 
+	core := CoreVersion()
 	for _, pInfo := range sortedPlugins {
 		p := pInfo.factory()
+
+		if mp, ok := p.(plugin.ManifestProvider); ok {
+			if err := mp.Manifest().CheckCompatibility(core); err != nil {
+				return nil, fmt.Errorf("plugin '%s' is incompatible: %w", pInfo.name, err)
+			}
+		}
 
 		enrichedConfig := make(map[string]interface{})
 		for k, v := range pInfo.config.Config {
@@ -76,17 +83,33 @@ func ApplyGlobalMiddleware(registry *plugin.PluginRegistry, app *fiber.App) {
 	middlewareOrder := []string{"requestid", "logger", "ratelimit", "cors", "contenttype"}
 	for _, pluginName := range middlewareOrder {
 		if p, ok := registry.Get(pluginName); ok {
-			app.Use(p.Handler())
+			if mw, ok := p.(plugin.Middleware); ok {
+				app.Use(mw.Handler())
+			}
 		}
 	}
 }
 
-func SetupPluginEndpoints(registry *plugin.PluginRegistry, router fiber.Router) error {
-	for _, p := range registry.GetAll() {
-		if setupPlugin, ok := p.(plugin.EndpointSetup); ok {
-			if err := setupPlugin.SetupEndpoints(router); err != nil {
-				return fmt.Errorf("failed to setup endpoints for plugin '%s': %w", p.Name(), err)
-			}
+// SetupPluginEndpoints mounts every plugin's routes on router, in
+// initialization order, then checks the write routes each plugin added: one
+// with no RBAC guard in its chain is reported, unless the plugin's manifest
+// declares it public. app is the application router belongs to; the check
+// needs it to see middleware mounted on parent groups.
+func SetupPluginEndpoints(registry *plugin.PluginRegistry, app *fiber.App, router fiber.Router) error {
+	if router == nil {
+		router = app
+	}
+	for _, p := range registry.Ordered() {
+		setupPlugin, ok := p.(plugin.EndpointSetup)
+		if !ok {
+			continue
+		}
+		before := routeKeys(app)
+		if err := setupPlugin.SetupEndpoints(router); err != nil {
+			return fmt.Errorf("failed to setup endpoints for plugin '%s': %w", p.Name(), err)
+		}
+		if err := checkWriteGuards(p, app, router, before); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -100,14 +123,18 @@ func InjectSharedConfig(configs []config.PluginConfig, db database.Database, app
 			enrichedCfg[k] = v
 		}
 
-		enrichedCfg["database"] = db
-		enrichedCfg["config"] = appConfig
-		enrichedCfg["pagination_limit"] = appConfig.Pagination.DefaultLimit
-		enrichedCfg["pagination_max_limit"] = appConfig.Pagination.MaxLimit
-		enrichedCfg["pagination_count"] = appConfig.Pagination.Count
-		enrichedCfg["server_scheme"] = appConfig.Server.Scheme
-		enrichedCfg["server_host"] = appConfig.Server.Host
-		enrichedCfg["server_port"] = appConfig.Server.Port
+		// The host owns the database and app config; a plugin cannot override
+		// them. Everything else is a default the plugin's own block may
+		// already set, and that value wins.
+		enrichedCfg[plugin.ConfigKeyDatabase] = db
+		enrichedCfg[plugin.ConfigKeyAppConfig] = appConfig
+		setDefault(enrichedCfg, plugin.ConfigKeyPaginationLimit, appConfig.Pagination.DefaultLimit)
+		setDefault(enrichedCfg, plugin.ConfigKeyMaxPaginationLimit, appConfig.Pagination.MaxLimit)
+		setDefault(enrichedCfg, legacyKeyPaginationMaxLimit, appConfig.Pagination.MaxLimit)
+		setDefault(enrichedCfg, plugin.ConfigKeyPaginationCount, appConfig.Pagination.Count)
+		setDefault(enrichedCfg, plugin.ConfigKeyServerScheme, appConfig.Server.Scheme)
+		setDefault(enrichedCfg, plugin.ConfigKeyServerHost, appConfig.Server.Host)
+		setDefault(enrichedCfg, plugin.ConfigKeyServerPort, appConfig.Server.Port)
 
 		if cfg.Name == "openapi" {
 			if registry != nil {
@@ -127,6 +154,17 @@ func InjectSharedConfig(configs []config.PluginConfig, db database.Database, app
 		}
 	}
 	return enriched
+}
+
+// legacyKeyPaginationMaxLimit is the name core injected before v0.8. It is
+// still filled so plugins outside this repository keep their limit for one
+// release; read plugin.ConfigKeyMaxPaginationLimit instead.
+const legacyKeyPaginationMaxLimit = "pagination_max_limit"
+
+func setDefault(cfg map[string]any, key string, value any) {
+	if _, ok := cfg[key]; !ok {
+		cfg[key] = value
+	}
 }
 
 func LoadAllCommandPlugins(db database.Database, cfg *config.Config) ([]plugin.Plugin, error) {
